@@ -1,0 +1,4 @@
+[mcp_servers.tracker-video]
+command = 'C:\path\to\tracker-mcp\.venv\Scripts\python.exe'
+args = ['-m', 'tracker_mcp.server']
+env = { TRACKER_MCP_ALLOWED_ROOTS = 'C:\Videos;D:\PhysicsLab' }

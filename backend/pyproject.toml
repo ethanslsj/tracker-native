@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tracker-video-mcp"
+version = "0.4.0"
+description = "Local MCP tools for Tracker video tracking, project inspection, and motion analysis"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.28,<2", "numpy>=1.26"]
+
+[project.optional-dependencies]
+video = ["opencv-python-headless>=4.9,<6"]
+
+[project.scripts]
+tracker-mcp = "tracker_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tracker_mcp = ["*.html", "*.js"]
