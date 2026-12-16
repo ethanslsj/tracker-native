@@ -43,13 +43,14 @@ final class PlotGestures {
         this.panel = panel;
         panel.setAntialiasTextOn(true);
         panel.setAntialiasShapeOn(true);
+        if (!Boolean.getBoolean("tracker.enhanced.classic")) panel.setBackground(new Color(0xFAFCFE));
         panel.setToolTipText(HINT);
         // A listener enables wheel event delivery to the panel's process method.
         panel.addMouseWheelListener(event -> {});
         menuButton.setFocusable(false);
         menuButton.setMargin(new Insets(1, 8, 1, 8));
-        menuButton.setBackground(new Color(237, 244, 253));
-        menuButton.setForeground(new Color(40, 76, 116));
+        menuButton.setBackground(new Color(0xECF7F5));
+        menuButton.setForeground(new Color(0x12675D));
         menuButton.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(new Color(197, 213, 234)),
                 BorderFactory.createEmptyBorder(2, 7, 2, 7)));

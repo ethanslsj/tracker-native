@@ -117,6 +117,20 @@ class AdaptiveTests(unittest.TestCase):
             else:
                 self.assertEqual(row['status'], 'anchor')
 
+    def test_color_marker_against_equal_luminance_background(self):
+        path = Path(self.temp.name) / 'chroma.avi'
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 30, (360, 120))
+        self.assertTrue(writer.isOpened())
+        for frame in range(20):
+            image = np.full((120, 360, 3), 120, dtype=np.uint8)
+            cv2.circle(image, (30 + 14 * frame, 60), 9, (20, 190, 20), -1)
+            writer.write(image)
+        writer.release()
+        rows = track_adaptive(path, [self.anchor((30, 60))], 0, 19)['rows']
+        for row in rows:
+            self.assertIn(row['status'], ('anchor', 'tracked'))
+            self.assertAlmostEqual(row['x_px'], 30 + 14 * row['frame'], delta=1)
+
     def test_invalid_parameters_and_anchor_bounds(self):
         path = self.video('validation', [(60, 70)] * 2)
         anchors = [self.anchor((60, 70))]
@@ -164,6 +178,28 @@ class AdaptiveTests(unittest.TestCase):
         for row in result['rows']:
             self.assertIsNotNone(row['x_px'])
             self.assertLess(np.hypot(row['x_px'] - positions[row['frame']][0], row['y_px'] - positions[row['frame']][1]), 1)
+
+    def test_rotating_body_keeps_clicked_material_point_without_future_anchors(self):
+        path = Path(self.temp.name) / 'rotating-body.avi'
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 30, (240, 240))
+        rng = np.random.default_rng(804)
+        texture = cv2.GaussianBlur(rng.integers(35, 230, (101, 101), dtype=np.uint8), (3, 3), .7)
+        image = np.full((240, 240), 20, np.uint8)
+        image[70:171, 70:171] = texture
+        positions = []
+        for frame in range(100):
+            angle = 65 * np.sin(frame * .12)
+            transform = cv2.getRotationMatrix2D((120, 120), angle, 1)
+            transform[:, 2] += (frame * .35, 6 * np.sin(frame * .06))
+            positions.append(transform @ np.array([140, 120, 1]))
+            rotated = cv2.warpAffine(image, transform, (240, 240), borderValue=20)
+            writer.write(cv2.cvtColor(rotated, cv2.COLOR_GRAY2BGR))
+        writer.release()
+        result = track_adaptive(path, [self.anchor(positions[0])], 0, 99, patch_size=31)
+        accepted = [row for row in result['rows'] if row['status'] in ('anchor', 'tracked')]
+        self.assertGreaterEqual(len(accepted), 95)
+        for row in accepted:
+            self.assertLess(np.linalg.norm(np.array([row['x_px'], row['y_px']]) - positions[row['frame']]), 2)
 
 
 if __name__ == '__main__':

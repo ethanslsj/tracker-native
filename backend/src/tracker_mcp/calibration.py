@@ -99,8 +99,8 @@ def analyze_calibrated_rows(rows: list[dict], calibration: dict, *, pixel_sigma_
         if not all(math.isfinite(value) for value in sample[1:]):
             raise ValueError("Trajectory contains non-finite time or coordinates.")
         usable.append(sample)
-    if len(usable) > 5001:
-        raise ValueError("Calibration uncertainty analysis is limited to 5001 samples.")
+    if len(usable) > 20000:
+        raise ValueError("Calibration uncertainty analysis is limited to 20000 samples.")
     usable.sort(key=lambda item: item[0])
     if len(usable) < max(4, degree + 2):
         raise ValueError("At least max(4, degree + 2) usable samples are required.")

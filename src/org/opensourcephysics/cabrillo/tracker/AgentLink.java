@@ -32,6 +32,16 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
+import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JFileChooser;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
+import javax.swing.BoxLayout;
+import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 
 import org.opensourcephysics.media.core.TPoint;
 import org.opensourcephysics.media.core.VideoClip;
@@ -100,7 +110,62 @@ public final class AgentLink extends WindowAdapter {
         JPanel panel = new JPanel(new BorderLayout(0, 14));
         panel.setBorder(BorderFactory.createEmptyBorder(18, 22, 18, 22));
         JCheckBox toggle = new JCheckBox("允许本机助手连接 Tracker（所有窗口）", enabled);
-        JLabel detail = new JLabel("<html>助手可读取当前标签页的片段信息、轨迹名称和质点坐标，<br>包括未保存的标记，也可暂停播放、跳帧和选择轨迹。<br>多个窗口同时打开时，使用最近激活的窗口。</html>");
+        toggle.setToolTipText("控制本机实时连接。关闭后仍可通过独立 MCP 服务处理获准目录中的文件。");
+        JPanel guide = new JPanel();
+        guide.setLayout(new BoxLayout(guide, BoxLayout.Y_AXIS));
+        guide.add(new JLabel("<html>实时连接可读取最近活动窗口的未保存标记、暂停、跳帧和选轨。<br>选择允许助手读写的实验文件夹，复制配置并合并到客户端。已有同名服务时请更新该项。</html>"));
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+        JButton choose = new JButton("选择实验文件夹");
+        choose.setToolTipText("指定 MCP 文件工具读入视频、工程和写出新文件的目录，包含其子目录。");
+        JComboBox<String> format = new JComboBox<>(new String[] {"Codex · TOML", "Claude Desktop · JSON"});
+        format.setToolTipText("Codex 使用用户目录中的 .codex/config.toml，Claude Desktop 使用 claude_desktop_config.json。");
+        JButton copy = new JButton("复制配置");
+        copy.setToolTipText("复制下方配置到剪贴板，粘贴至客户端后重新加载 MCP 服务。");
+        copy.setEnabled(false);
+        actions.add(choose);
+        actions.add(format);
+        actions.add(copy);
+        actions.setAlignmentX(0);
+        guide.add(actions);
+        JTextArea config = new JTextArea(10, 66);
+        config.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+        config.setEditable(false);
+        config.setText("选择文件夹后，将在此生成带有本机路径的配置。");
+        JScrollPane scroll = new JScrollPane(config);
+        scroll.setAlignmentX(0);
+        guide.add(scroll);
+        guide.add(new JLabel("<html><br>重启客户端后，请助手调用 list_tracker_roots 检查目录，<br>再调用 get_tracker_live_state 核对当前实验名称、帧号和轨迹。</html>"));
+        JFileChooser chooser = new JFileChooser();
+        String[] selectedRoot = new String[1];
+        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        Runnable update = () -> {
+            String python = System.getProperty("tracker.enhanced.python", "python");
+            config.setText(configuration(python, selectedRoot[0], format.getSelectedIndex() == 1));
+            config.setCaretPosition(0);
+            copy.setText("复制配置");
+            copy.setEnabled(true);
+        };
+        choose.addActionListener(event -> {
+            if (chooser.showOpenDialog(dialog) == JFileChooser.APPROVE_OPTION) {
+                if (chooser.getSelectedFile().getPath().contains(";")) {
+                    javax.swing.JOptionPane.showMessageDialog(dialog, "分号用于分隔多个目录，请选择路径中不含分号的文件夹。");
+                    return;
+                }
+                selectedRoot[0] = chooser.getSelectedFile().getAbsolutePath();
+                update.run();
+            }
+        });
+        format.addActionListener(event -> { if (copy.isEnabled()) update.run(); });
+        copy.addActionListener(event -> {
+            try {
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(config.getText()), null);
+                copy.setText("已复制");
+            } catch (IllegalStateException busy) {
+                config.selectAll();
+                config.requestFocusInWindow();
+                copy.setText("请按 Ctrl+C");
+            }
+        });
         JLabel info = new JLabel(status + "  ·  " + lastCall);
         toggle.addActionListener(event -> {
             boolean allow = toggle.isSelected();
@@ -121,7 +186,7 @@ public final class AgentLink extends WindowAdapter {
             });
         });
         panel.add(toggle, BorderLayout.NORTH);
-        panel.add(detail, BorderLayout.CENTER);
+        panel.add(guide, BorderLayout.CENTER);
         panel.add(info, BorderLayout.SOUTH);
         Timer refresh = new Timer(400, event -> {
             if (toggle.isEnabled()) toggle.setSelected(enabled);
@@ -135,6 +200,31 @@ public final class AgentLink extends WindowAdapter {
         dialog.setLocationRelativeTo(frame);
         dialog.setVisible(true);
         refresh.start();
+    }
+
+    static String configuration(String python, String folder, boolean json) {
+        String command = python.replace('\\', '/');
+        String root = folder.replace('\\', '/');
+        if (json) return """
+                {
+                  "mcpServers": {
+                    "tracker-video": {
+                      "command": "%s",
+                      "args": ["-m", "tracker_mcp.server"],
+                      "env": {"PYTHONUTF8": "1", "TRACKER_MCP_ALLOWED_ROOTS": "%s"}
+                    }
+                  }
+                }
+                """.formatted(command, root);
+        return """
+                [mcp_servers.tracker-video]
+                command = "%s"
+                args = ["-m", "tracker_mcp.server"]
+
+                [mcp_servers.tracker-video.env]
+                PYTHONUTF8 = "1"
+                TRACKER_MCP_ALLOWED_ROOTS = "%s"
+                """.formatted(command, root);
     }
 
     @Override public void windowActivated(WindowEvent event) {
@@ -295,6 +385,9 @@ public final class AgentLink extends WindowAdapter {
             Map<String, Object> state = new LinkedHashMap<>();
             state.put("tab_id", tabId);
             state.put("tab_index", frame.getSelectedTab());
+            state.put("tab_title", panel.getTitle());
+            state.put("unsaved_changes", panel.changed);
+            state.put("length_unit", panel.getLengthUnit());
             state.put("has_video", panel.getVideo() != null);
             state.put("width_px", panel.getImageWidth());
             state.put("height_px", panel.getImageHeight());

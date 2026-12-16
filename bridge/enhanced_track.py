@@ -7,9 +7,9 @@ import sys
 
 
 def main():
-    if len(sys.argv) != 8:
+    if len(sys.argv) not in (8, 9):
         raise ValueError("Expected backend, video, start, end, step, patch size and search radius.")
-    backend, video, start, end, step, patch, radius = sys.argv[1:]
+    backend, video, start, end, step, patch, radius = sys.argv[1:8]
     source = Path(backend).resolve() / "src"
     if not (source / "tracker_mcp" / "adaptive.py").is_file():
         raise ValueError("Backend must contain src/tracker_mcp/adaptive.py.")
@@ -20,7 +20,11 @@ def main():
     for line in sys.stdin:
         frame, x, y = line.rstrip("\n").split("\t")
         anchors.append({"track": "native", "frame": int(frame), "x_px": float(x), "y_px": float(y)})
-    result = track_adaptive(video, anchors, int(start), int(end), int(step), int(patch), int(radius))
+    if sys.argv[8:] == ['rotor']:
+        from tracker_mcp.rotor import track_rotor
+        result = track_rotor(video, anchors, int(start), int(end), int(step))
+    else:
+        result = track_adaptive(video, anchors, int(start), int(end), int(step), int(patch), int(radius))
     if result.get("decode_failed_at_frame") is not None:
         raise ValueError("Video decoding stopped at frame " + str(result["decode_failed_at_frame"]) + ". Preview was discarded.")
     for row in result["rows"]:

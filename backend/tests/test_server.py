@@ -53,7 +53,7 @@ class TrackerServerTests(unittest.TestCase):
     def test_tool_schemas_include_new_and_legacy_tools(self):
         tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
         self.assertTrue({'list_tracker_roots', 'list_tracker_files', 'track_video_adaptive', 'analyze_tracker_csv',
-                         'calibrate_tracker_camera', 'export_tracker_trk', 'track_video_points',
+                         'calibrate_tracker_camera', 'export_tracker_trk', 'track_video_points', 'track_video_rotor',
                          'track_video_regions', 'review_video_track_frames'}.issubset(tools))
         adaptive = tools['track_video_adaptive'].inputSchema['properties']
         self.assertEqual(adaptive['anchors']['items']['type'], 'object')
@@ -103,6 +103,15 @@ class TrackerServerTests(unittest.TestCase):
         self.assertAlmostEqual(result['velocity_x'][0], 1)
         with self.assertRaisesRegex(ValueError, 'not found'):
             server.analyze_tracker_csv(csv_path, 'missing')
+
+    def test_bounded_summary_filters_source_frames_before_fitting(self):
+        result = server.analyze_tracker_csv(str(self.trajectory()), 'ball', start_frame=1, end_frame=5,
+                                            summary_only=True, draws=100)
+        self.assertEqual((result['first_frame'], result['last_frame'], result['sample_count']), (1, 5, 4))
+        self.assertEqual(result['discarded_review_or_lost'], 1)
+        self.assertIn('polynomial_coefficients', result)
+        self.assertNotIn('uncertainty_95', result)
+        self.assertNotIn('frames', result)
 
     def test_geometry_analysis_rectifies_selected_track(self):
         geometry = {'corners': [[0, 0], [70, 0], [70, 40], [0, 40]],

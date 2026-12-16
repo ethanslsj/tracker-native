@@ -362,7 +362,7 @@ public final class CompatibleVideo {
 		}
 	}
 
-	private static String toolPath(String tool) {
+	static String toolPath(String tool) {
 		String override = System.getProperty("tracker.enhanced." + tool);
 		if (override != null && !override.isBlank()) {
 			return override;

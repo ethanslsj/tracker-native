@@ -34,6 +34,7 @@ def tracker_video_point_workflow(target: str, analysis_goal: str = "Describe the
         "Identify the same physical point (e.g. the ball's center) throughout the clip. Convert preview positions to source pixels "
         "using preview_to_source (x right, y down). Report ambiguous identity or occlusion.\n"
         "Test a short segment with track_video_adaptive. Supply anchors as objects with track, frame, x_px, y_px. "
+        "For two dark arms with a moving circular hub use track_video_rotor with a hub [x, y] and anchors on the same rigid body. "
         "Include all tracks on start_frame and at the end. Add anchors every 3–5 frames for fast motion. Check single-anchor results for background drift. Use a fresh output_csv path for each run. "
         "Check quality counts and decode failures. Use review_video_track_frames for representative samples and each track's review_frames "
         "(up to six per call). Correct drift, occlusion or cuts and rerun. Local appearance can drift to a different object.\n"
@@ -258,6 +259,26 @@ def track_video_adaptive(path: str, anchors: list[dict], start_frame: int, end_f
     video_path = input_file(path, VIDEO_EXTENSIONS)
     destination = output_file(output_csv, ".csv") if output_csv else None
     result = track_adaptive(video_path, anchors, start_frame, end_frame, frame_step, patch_size, search_radius)
+    return _tracking_response(result, destination)
+
+
+@mcp.tool()
+def track_video_rotor(path: str, anchors: list[dict], start_frame: int, end_frame: int,
+                      frame_step: int = 1, hub: list[float] | None = None, output_csv: str = '') -> dict[str, Any]:
+    """Track points on one dark two-ended rod with a round moving hub on a lighter background.
+
+    Each anchor has track, frame, x_px and y_px. Start near the hub or specify its approximate
+    [x, y] in source pixels. Both arms must remain visible. After loss supply fresh anchors
+    for all points to restore end identity. Use up to 20000 frames and a new CSV path.
+    """
+    from .rotor import track_rotor
+
+    video_path = input_file(path, VIDEO_EXTENSIONS)
+    destination = output_file(output_csv, '.csv') if output_csv else None
+    return _tracking_response(track_rotor(video_path, anchors, start_frame, end_frame, frame_step, hub), destination)
+
+
+def _tracking_response(result, destination):
     rows = result["rows"]
     grouped = defaultdict(list)
     for row in rows:
@@ -305,13 +326,16 @@ def analyze_tracker_csv(csv_path: str, track_name: str, calibration: dict | None
                         geometry: dict | None = None, video_path: str = "", pixel_sigma_px: float = .5,
                         origin_sigma_px: float = 0, scale_relative_sigma: float = 0,
                         angle_sigma_deg: float = 0, fps_relative_sigma: float = 0,
-                        degree: int = 2, draws: int = 500) -> dict[str, Any]:
+                        degree: int = 2, draws: int = 500, start_frame: int = 0,
+                        end_frame: int | None = None, summary_only: bool = False) -> dict[str, Any]:
     """Fit one trajectory CSV track using t_s, excluding lost/review marks. Defaults to px, x right, y up.
 
     Use calibration={unit, keyframes:[create_tracker_calibration_keyframe results]} or
     geometry={corners:[[x,y], ...], width, height, unit, camera?} for a measured rectangle.
     List source corners top left, top right, bottom right, bottom left. Provide video_path to
     check image dimensions. For geometry, pixel uncertainties refer to the rectified plane.
+    Frame bounds are inclusive. Use summary_only for long tracks to return fit statistics
+    without the per-frame series. Fit short intervals when motion changes direction repeatedly.
     """
     if calibration is not None and geometry is not None:
         raise ValueError("Choose either calibration or geometry for this track.")
@@ -319,6 +343,11 @@ def analyze_tracker_csv(csv_path: str, track_name: str, calibration: dict | None
     rows = [row for row in read_tracks(path) if row["track"] == track_name]
     if not rows:
         raise ValueError(f"Track {track_name!r} not found in trajectory CSV.")
+    if start_frame < 0 or (end_frame is not None and end_frame < start_frame):
+        raise ValueError("Provide an increasing range of nonnegative frame indices.")
+    if start_frame or end_frame is not None:
+        rows = [row for row in rows if int(row['frame']) >= start_frame
+                and (end_frame is None or int(row['frame']) <= end_frame)]
     info = {}
     if video_path:
         with open_video(input_file(video_path, VIDEO_EXTENSIONS)) as (cv2, video):
@@ -334,6 +363,10 @@ def analyze_tracker_csv(csv_path: str, track_name: str, calibration: dict | None
                                      origin_sigma_px=origin_sigma_px, scale_relative_sigma=scale_relative_sigma,
                                      angle_sigma_deg=angle_sigma_deg, fps_relative_sigma=fps_relative_sigma,
                                      degree=degree, draws=draws)
+    if summary_only:
+        result = {"first_frame": result["frames"][0], "last_frame": result["frames"][-1],
+                  **{key: value for key, value in result.items()
+                     if not isinstance(value, list) and key != "uncertainty_95"}}
     return {"track": track_name, "csv_path": path, "rectified": geometry is not None, **result}
 
 

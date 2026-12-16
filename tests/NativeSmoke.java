@@ -29,9 +29,13 @@ public class NativeSmoke {
             SwingUtilities.invokeAndWait(() -> {
                 if (!(frame.getSelectedPanel().getSelectedTrack() instanceof PointMass mass)) throw new AssertionError("Missing mass");
                 BorderLayout layout = (BorderLayout)frame.getContentPane().getLayout();
-                JToolBar toolbar = (JToolBar)layout.getLayoutComponent(BorderLayout.NORTH);
+                Container toolbar = (Container)layout.getLayoutComponent(BorderLayout.NORTH);
                 for (Component c : toolbar.getComponents()) {
-                    if (c instanceof JCheckBox cb && cb.getText().equals("单击打点")) cb.doClick();
+                    if (c instanceof AbstractButton b && (b.getToolTipText() == null
+                            || b.getAccessibleContext().getAccessibleDescription() == null)) {
+                        throw new AssertionError("Missing action hint: " + b.getText());
+                    }
+                    if (c instanceof JCheckBox cb && cb.getText().equals("单击打点") && !cb.isSelected()) cb.doClick();
                 }
                 if (!mass.isMarkByDefault()) throw new AssertionError("Marking mode not set");
                 if (args.length > 0) {

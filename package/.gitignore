@@ -1,0 +1,12 @@
+cache/
+demo/
+staging/
+artifacts/
+bootstrap-validation/
+bootstrap-source-check/
+validation/
+verify-classes/
+clean-extract/
+__pycache__/
+*.zip
+SHA256SUMS.txt

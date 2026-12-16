@@ -76,14 +76,16 @@ def _anchor_motion(np, series, frame_no, circle=None):
 def _locate(cv2, np, gray, state, frame_no, size, radius, motion=None, references=()):
     height, width = gray.shape
     elapsed = frame_no - state['frame']
-    predicted_point = state['point'] + state['velocity'] * min(elapsed, 6)
+    speed = float(np.linalg.norm(state['velocity']))
+    # Curved or reversing motion must not send a lost track far along a tangent.
+    horizon = max(2.0, 6 / (1 + 8 * state['acceleration'] / max(1, speed)))
+    predicted_point = state['point'] + state['velocity'] * min(elapsed, horizon)
     if motion is not None:
         predicted_point = motion[0]
     predicted = predicted_point - state['offset']
     predicted = np.clip(predicted, (0, 0), (width - 1, height - 1))
     misses = state['misses']
-    speed = float(np.linalg.norm(state['velocity']))
-    reach = min(radius, max(12.0, speed * .8 + 10) * (1 + .15 * min(misses, 4))) if state['observations'] > 1 else radius
+    reach = min(radius, max(18.0, speed * .8 + 10) * (1 + .3 * min(misses, 6))) if state['observations'] > 1 else radius
     if motion is not None:
         reach = min(radius, motion[2] * 3)
     left, top = max(0, math.floor(predicted[0] - reach)), max(0, math.floor(predicted[1] - reach))
@@ -93,7 +95,23 @@ def _locate(cv2, np, gray, state, frame_no, size, radius, motion=None, reference
     window = gray[max(0, top-half):bottom+half, max(0, left-half):right+half]
     search = cv2.copyMakeBorder(window, max(0, half-top), max(0, bottom+half-height),
                                 max(0, half-left), max(0, right+half-width), cv2.BORDER_REPLICATE).astype(np.float32)
-    templates = [state['original'], state['template'], *references]
+    templates = [state['original'], *references]
+    if motion is None and np.linalg.norm(state['offset']) < .01:
+        # Preserve the clicked material point while its neighbourhood rotates.
+        # The original reference remains available after appearance adaptation.
+        if 'rotations' not in state:
+            rotations = []
+            for angle in range(10, 360, 10):
+                rotate = cv2.getRotationMatrix2D((half, half), angle, 1)
+                rotations.append(cv2.warpAffine(state['original'], rotate, (size, size), borderMode=cv2.BORDER_REFLECT))
+            state['rotations'] = rotations
+        templates.extend(state['rotations'])
+    fixed_count = len(templates)
+    templates.append(state['template'])
+    if motion is None and np.linalg.norm(state['offset']) < .01:
+        for angle in (-30, -20, -10, -5, 5, 10, 20, 30):
+            rotate = cv2.getRotationMatrix2D((half, half), angle, 1)
+            templates.append(cv2.warpAffine(state['template'], rotate, (size, size), borderMode=cv2.BORDER_REFLECT))
     if motion is not None and motion[1] is not None:
         rotate = cv2.getRotationMatrix2D((half, half), -math.degrees(motion[1]), 1)
         templates.append(cv2.warpAffine(state['original'], rotate, (size, size), borderMode=cv2.BORDER_REFLECT))
@@ -101,16 +119,20 @@ def _locate(cv2, np, gray, state, frame_no, size, radius, motion=None, reference
     templates.append(cv2.GaussianBlur(state['original'], (5, 5), 1.1))
     templates.append(cv2.GaussianBlur(state['original'], (9, 1), 1.8))
     templates.append(cv2.GaussianBlur(state['original'], (1, 9), 1.8))
-    maps = []
+    scores = fixed_scores = None
     margin = max(0, (size - max(7, (size // 2) | 1)) // 2)
-    for patch in templates:
+    for index, patch in enumerate(templates):
         full = cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED)
         if margin and patch[margin:-margin, margin:-margin].std() >= 2:
             inner = patch[margin:-margin, margin:-margin]
             central = cv2.matchTemplate(search[margin:-margin, margin:-margin], inner, cv2.TM_CCOEFF_NORMED)
             full = .4 * full + .6 * central
-        maps.append(full)
-    scores = np.maximum.reduce(maps)
+        if scores is None:
+            scores = full
+        else:
+            np.maximum(scores, full, out=scores)
+        if index == fixed_count - 1:
+            fixed_scores = scores.copy()
     scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
     yy, xx = np.indices(scores.shape, dtype=np.float32)
     distances = (xx + left - predicted[0]) ** 2 + (yy + top - predicted[1]) ** 2
@@ -118,10 +140,18 @@ def _locate(cv2, np, gray, state, frame_no, size, radius, motion=None, reference
     if motion is not None:
         objective -= .12 * distances / (motion[2] ** 2)
     elif state['observations'] > 1:
-        objective -= .08 * distances / max(8.0, speed * .35 + 4) ** 2
+        objective -= .04 * distances / max(8.0, speed * .35 + 4) ** 2
     objective[distances > reach ** 2] = -2
     _, _, _, location = cv2.minMaxLoc(objective)
     x, y = location
+    fixed_objective = fixed_scores - (scores - objective)
+    _, _, _, fixed_location = cv2.minMaxLoc(fixed_objective)
+    fixed_x, fixed_y = fixed_location
+    separation = math.hypot(fixed_x - x, fixed_y - y)
+    if motion is None and fixed_scores[fixed_y, fixed_x] >= .72 and separation <= max(3, size * .2):
+        x, y = fixed_location
+    elif motion is None and fixed_scores[fixed_y, fixed_x] >= .72 and separation > size * .35:
+        return None, float(scores[y, x]), 'appearance_drift'
     score = float(scores[y, x])
     competitors = objective.copy()
     exclusion = max(4, size // 3)
@@ -130,7 +160,11 @@ def _locate(cv2, np, gray, state, frame_no, size, radius, motion=None, reference
 
     if score < (.48 if motion is not None else .58):
         return None, float(score), 'template_similarity_low'
+    if motion is None and frame_no - state['anchor_frame'] > 12 and fixed_scores[y, x] < .68:
+        return None, score, 'appearance_drift'
     if motion is None and misses and score < .85:
+        return None, float(score), 'reacquisition_unverified'
+    if motion is None and misses >= 6 and fixed_scores[y, x] < .9:
         return None, float(score), 'reacquisition_unverified'
     if float(objective[y, x]) - runner_up < .035:
         return None, float(score), 'ambiguous_match'
@@ -159,6 +193,130 @@ def _check_anchor(cv2, reference, center, previous, search_radius):
     return best, distance, best - scores[radius, radius]
 
 
+def _color_regions(cv2, np, frame, center, reach, color=None):
+    """Segment a compact marker in Lab chroma, independent of luminance."""
+    x, y = np.rint(center).astype(int)
+    left, top = max(0, x - reach), max(0, y - reach)
+    region = frame[top:y + reach + 1, left:x + reach + 1]
+    chroma = cv2.cvtColor(region, cv2.COLOR_BGR2LAB)[:, :, 1:].astype(np.float32)
+    if color is None:
+        u, v = x - left, y - top
+        sample = chroma[max(0, v-2):v+3, max(0, u-2):u+3]
+        tone = np.median(sample, axis=(0, 1))
+        contrast = np.linalg.norm(tone - np.median(chroma, axis=(0, 1)))
+        if contrast < 18:
+            return None, []
+        color = tone, contrast * .57
+    tone, tolerance = color
+    mask = (np.linalg.norm(chroma - tone, axis=2) < tolerance).astype(np.uint8)
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(closed)
+    regions = []
+    for label, (u, v, w, h, area) in enumerate(stats[1:], 1):
+        if area < 30 or min(w, h) < 4 or u == 0 or v == 0 or u+w == mask.shape[1] or v+h == mask.shape[0]:
+            continue
+        coords = np.column_stack(np.nonzero(labels[v:v+h, u:u+w] == label))[:, ::-1]
+        axes, vectors = np.linalg.eigh(np.cov(coords.T))
+        regions.append((centers[label] + (left, top), area, vectors[:, 1], axes[1] / max(1, axes[0])))
+    return color, regions
+
+
+def _marker_reference(cv2, np, frame, point, size):
+    color, regions = _color_regions(cv2, np, frame, point, max(36, size))
+    for center, area, axis, ratio in regions:
+        delta = point - center
+        if area < .8 * size * size and np.linalg.norm(delta) < .66 * math.sqrt(area):
+            return color, area, axis, ratio, delta
+    return None
+
+
+def _follow_marker(cv2, np, frame, state, radius):
+    color, area, axis, ratio, delta = state['marker']
+    elapsed = state['misses'] + 1
+    predicted = state['point'] + state['velocity'] * elapsed
+    predicted = np.clip(predicted, (0, 0), (frame.shape[1] - 1, frame.shape[0] - 1))
+    speed = np.linalg.norm(state['velocity'])
+    reach = min(radius, 250 if state['observations'] == 1 else elapsed * max(14, speed * 1.2))
+    _, regions = _color_regions(cv2, np, frame, predicted, int(reach + 2 * math.sqrt(area)), color)
+    candidates = []
+    for center, pixels, direction, aspect in regions:
+        if not .38 < pixels / area < 1.8 or not .18 < aspect / ratio < 6:
+            continue
+        offset = delta
+        if ratio > 2 and aspect > 1.6:
+            if direction @ state.get('last_axis', axis) < 0:
+                direction = -direction
+            cosine = direction @ axis
+            sine = axis[0] * direction[1] - axis[1] * direction[0]
+            offset = np.array([[cosine, -sine], [sine, cosine]]) @ delta
+        point = center + offset
+        distance = np.linalg.norm(point - predicted)
+        if distance <= reach and np.all(point >= 0) and np.all(point < frame.shape[1::-1]):
+            candidates.append((point, direction))
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        if state['observations'] == 1:
+            return None
+        candidates.sort(key=lambda item: np.linalg.norm(item[0] - predicted))
+        if np.linalg.norm(candidates[1][0] - predicted) - np.linalg.norm(candidates[0][0] - predicted) < 5:
+            return None
+    point, state['last_axis'] = candidates[0]
+    return point
+
+
+def _verify_local_motion(cv2, np, previous, gray, old_point, point, size):
+    """Check nearby feature correspondences in both directions."""
+    x, y = np.rint(old_point).astype(int)
+    reach = max(10, size // 2)
+    left, top = max(0, x - reach), max(0, y - reach)
+    region = previous[top:y + reach + 1, left:x + reach + 1]
+    mask = np.zeros(region.shape, dtype=np.uint8)
+    cv2.circle(mask, (x - left, y - top), reach, 255, -1)
+    features = cv2.goodFeaturesToTrack(region, 40, .01, 3, mask=mask)
+    if features is None or len(features) < 5:
+        return None, None
+    features += np.array([left, top], dtype=np.float32)
+    initial = features + np.asarray(point - old_point, np.float32).reshape(1, 1, 2)
+    settings = dict(winSize=(15, 15), maxLevel=2, criteria=(3, 25, .01))
+    forward, status, _ = cv2.calcOpticalFlowPyrLK(previous, gray, features, initial, flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **settings)
+    if forward is None:
+        return None, None
+    back, backward_status, _ = cv2.calcOpticalFlowPyrLK(gray, previous, forward, None, **settings)
+    if back is None:
+        return None, None
+    errors = np.linalg.norm(back[:, 0] - features[:, 0], axis=1)
+    good = status[:, 0].astype(bool) & backward_status[:, 0].astype(bool) & (errors < 1)
+    if good.sum() < 5:
+        return None, None
+    transform, inliers = cv2.estimateAffinePartial2D(features[good, 0], forward[good, 0], method=cv2.RANSAC, ransacReprojThreshold=1.2)
+    if transform is None or inliers.sum() < 5:
+        return None, None
+    predicted = transform @ np.r_[old_point, 1]
+    scale = math.hypot(transform[0, 0], transform[0, 1])
+    if not .85 <= scale <= 1.18:
+        return None, float(np.median(errors[good]))
+    if np.linalg.norm(predicted - point) > max(3, size * .15):
+        return None, -1.0
+    return predicted, float(np.median(errors[good]))
+
+
+def _reverse_error(cv2, np, previous, gray, old_point, point, size):
+    """A match must locate the last accepted neighbourhood backwards too."""
+    half = size // 2
+    patch = _patch(cv2, gray, point, size)
+    reach = max(6, min(12, size // 3))
+    area = _patch(cv2, previous, old_point, size + 2 * reach)
+    scores = []
+    for angle in (-30, -20, -10, -5, 0, 5, 10, 20, 30):
+        rotate = cv2.getRotationMatrix2D((half, half), angle, 1)
+        rotated = cv2.warpAffine(patch, rotate, (size, size), borderMode=cv2.BORDER_REFLECT)
+        scores.append(cv2.matchTemplate(area, rotated, cv2.TM_CCOEFF_NORMED))
+    combined = np.maximum.reduce(scores)
+    _, score, _, location = cv2.minMaxLoc(combined)
+    return math.hypot(location[0] - reach, location[1] - reach)
+
+
 def track_adaptive(path, anchors, start_frame, end_frame, frame_step=1, patch_size=31, search_radius=80):
     """Track point centres and retain references while an object is occluded.
 
@@ -180,6 +338,7 @@ def track_adaptive(path, anchors, start_frame, end_frame, frame_step=1, patch_si
     circles = {name: _circular_path(np, marks) for name, marks in series.items()}
     rows, states = [], {}
     decode_failed_at = None
+    previous_gray = None
     with open_video(path) as (cv2, video):
         info = metadata(cv2, video)
         if info['frame_count'] and end_frame >= info['frame_count']:
@@ -231,6 +390,7 @@ def track_adaptive(path, anchors, start_frame, end_frame, frame_step=1, patch_si
             corrections = anchor_frames.get(frame_no, {})
             for name in sorted(names):
                 score = None
+                fb_error = None
                 if name in corrections:
                     x, y = corrections[name]
                     if not (0 <= x < width and 0 <= y < height):
@@ -243,8 +403,9 @@ def track_adaptive(path, anchors, start_frame, end_frame, frame_step=1, patch_si
                     # Keep the clicked point's offset when an edge clips its neighbourhood.
                     states[name] = dict(
                         point=point, anchor=point, anchor_frame=frame_no, offset=point - center,
-                        size=size, velocity=np.zeros(2), frame=frame_no, original=patch,
+                        size=size, velocity=np.zeros(2), acceleration=0.0, frame=frame_no, original=patch, reference=gray,
                         template=patch.copy(), misses=0, observations=1,
+                        marker=_marker_reference(cv2, np, frame, point, size) if len(series[name]) == 1 else None,
                     )
                     status, reason = 'anchor', 'manual_anchor'
                 else:
@@ -256,36 +417,64 @@ def track_adaptive(path, anchors, start_frame, end_frame, frame_step=1, patch_si
                         future_patch = anchor_patches.get((name, future_frame))
                         if future_patch is not None and np.linalg.norm(state['offset']) < .01:
                             references.append(future_patch)
-                    if motion is not None and name in unreliable:
+                    marker_point = None
+                    if state['marker'] is not None and state['misses'] <= 2:
+                        marker_point = _follow_marker(cv2, np, frame, state, search_radius)
+                    if marker_point is not None:
+                        point, score, reason = marker_point, 0.0, ''
+                    elif motion is not None and name in unreliable:
                         point, score, reason = None, None, 'motion_conflict'
-                    elif motion is None and state['misses'] > 12:
-                        point, score, reason = None, None, 'motion_uncertain'
                     elif float(state['original'].std()) < 2.0:
                         point, score, reason = None, None, 'template_texture_low'
                     else:
                         point, score, reason = _locate(cv2, np, gray, state, frame_no, state['size'], search_radius, motion, references)
+                        if point is not None and state['marker'] is not None:
+                            # Don't switch to an equally bright background after losing the colored marker.
+                            tone, tolerance = state['marker'][0]
+                            patch = cv2.getRectSubPix(frame, (7, 7), tuple(map(float, point)))
+                            chroma = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB)[:, :, 1:]
+                            if np.count_nonzero(np.linalg.norm(chroma - tone, axis=2) < tolerance) < 5:
+                                point, reason = None, 'appearance_drift'
+                        if motion is None and point is not None and previous_gray is not None and state['frame'] == frame_no - 1:
+                            geometric, fb_error = _verify_local_motion(cv2, np, previous_gray, gray, state['point'], point, state['size'])
+                            if geometric is not None:
+                                point = geometric
+                            elif fb_error == -1.0:
+                                fb_error = None
+                                point, reason = None, 'forward_backward_error_high'
+                        if point is not None and motion is None:
+                            fb_error = _reverse_error(cv2, np, state['reference'], gray, state['point'], point, state['size'])
+                            if fb_error > max(3, state['size'] * .12):
+                                point, reason = None, 'forward_backward_error_high'
                     if point is None:
                         state['misses'] += 1
-                        status = 'review' if reason in ('ambiguous_match', 'stationary_candidate', 'motion_conflict') else 'lost'
+                        status = 'review' if reason in ('ambiguous_match', 'stationary_candidate', 'motion_conflict', 'forward_backward_error_high', 'appearance_drift') else 'lost'
                     else:
                         elapsed = frame_no - state['frame']
                         measured = (point - state['point']) / elapsed
+                        if state['observations'] > 1:
+                            acceleration = float(np.linalg.norm(measured - state['velocity']))
+                            state['acceleration'] = .5 * acceleration + .5 * state['acceleration']
                         state['velocity'] = measured if state['observations'] == 1 else .75 * measured + .25 * state['velocity']
                         recovered = state['misses'] > 0
-                        state.update(point=point, frame=frame_no, misses=0, observations=state['observations'] + 1)
-                        # Freeze appearance during uncertainty and recovery to avoid drift.
-                        if score >= .8 and not recovered:
+                        state.update(point=point, frame=frame_no, misses=0, observations=state['observations'] + 1, reference=gray)
+                        # Averaging patches at different angles smears a rotating target.
+                        # Retain the last verified appearance alongside the fixed reference.
+                        if score >= .65 and not recovered:
                             patch = _patch(cv2, gray, point - state['offset'], state['size'])
-                            state['template'] = cv2.addWeighted(state['template'], .95, patch, .05, 0)
+                            state['template'] = patch
                         status, reason = 'tracked', 'reacquired' if recovered else ''
                 if status != 'tracked' or reason == 'reacquired' or (frame_no - start_frame) % frame_step == 0 or frame_no == end_frame:
                     x, y = (map(float, point) if point is not None else (None, None))
                     t = frame_no / info['fps'] if info['fps'] else None
-                    rows.append(dict(zip(FIELDS, (name, frame_no, t, x, y, status, None, None, reason))))
+                    rows.append(dict(zip(FIELDS, (name, frame_no, t, x, y, status, fb_error, None, reason))))
+            previous_gray = gray
     return {
         **info, 'rows': rows, 'decode_failed_at_frame': decode_failed_at,
         'quality_reason_legend': {
             'manual_anchor': 'user supplied correction',
+            'appearance_drift': 'adaptive appearance disagrees with the fixed anchor reference',
+            'forward_backward_error_high': 'candidate does not return to the previous accepted point in reverse matching',
             'template_similarity_low': 'normalized appearance match too weak; searching continues',
             'ambiguous_match': 'similar candidates prevent a unique match; searching continues',
             'template_texture_low': 'anchor neighbourhood has insufficient intensity variation',

@@ -290,6 +290,13 @@ final class Precision extends JPanel {
         zoom.setSelectedIndex(2);
         zoom.addActionListener(e -> repaint());
         JButton clear = new JButton("重新取点");
+        clear.setToolTipText("清空本次选取的 A、B 端点，保留长度和误差设置。");
+        apply.setToolTipText("按预览比例校准当前坐标系。固定比例时影响全部帧，按 Ctrl+Z 撤销。");
+        cancel.setToolTipText("关闭校准预览，保留原比例尺。");
+        zoom.setToolTipText("改变两端的局部放大倍率。点击放大图可精调端点。");
+        length.setToolTipText("输入两端之间的实际距离，使用当前工程的长度单位。");
+        lengthSigma.setToolTipText("已知距离的测量标准差，单位与已知长度一致。填 0 表示仅估算定位误差。");
+        pixelSigma.setToolTipText("估计每个端点在每一轴的定位标准差，按原图像素填写。");
         clear.addActionListener(e -> {
             for (int i = 0; i < 2; i++) {
                 xs[i].setText("");
@@ -308,6 +315,7 @@ final class Precision extends JPanel {
         for (int i = 0; i < 2; i++) {
             int index = i;
             group.add(selectors[i]);
+            selectors[i].setToolTipText("选中此端点，方向键微调 1 像素，按住 Shift 微调 0.1 像素。");
             selectors[i].addActionListener(e -> select(index));
             edges[i].setToolTipText("沿 AB 在 ±6 px 内寻找亮度边缘");
             edges[i].addActionListener(e -> {
